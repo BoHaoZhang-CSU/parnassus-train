@@ -447,23 +447,33 @@ def train_reinforce(
                         f"Loss: {metrics['loss']:8.4f}"
                     )
 
-                # 定期保存模型
-                if episode % save_interval == 0:
-                    save_dir = Path(save_path).parent
-                    save_dir.mkdir(parents=True, exist_ok=True)
+                # 每一轮都保存模型检查点
+                save_dir = Path(save_path).parent
+                save_dir.mkdir(parents=True, exist_ok=True)
+                
+                # 生成带有 episode 编号的检查点文件名
+                checkpoint_filename = f"reinforce_episode_{episode:04d}.pt"
+                checkpoint_path = save_dir / checkpoint_filename
 
-                    checkpoint = {
-                        "episode": episode,
-                        "policy_net_state_dict": agent.policy_net.state_dict(),
-                        "optimizer_state_dict": agent.optimizer.state_dict(),
-                        "avg_return": np.mean(all_returns[-100:]),
-                    }
-                    torch.save(checkpoint, save_path)
-                    logger.info(f"Checkpoint saved at episode {episode}")
-                    
-                    # 保存到 wandb
-                    if use_wandb:
-                        wandb.save(save_path)
+                checkpoint = {
+                    "episode": episode,
+                    "policy_net_state_dict": agent.policy_net.state_dict(),
+                    "optimizer_state_dict": agent.optimizer.state_dict(),
+                    "episode_return": metrics["episode_return"],
+                    "avg_return": avg_return,
+                    "avg_length": avg_length,
+                    "all_returns": all_returns,
+                    "all_lengths": all_lengths,
+                }
+                torch.save(checkpoint, checkpoint_path)
+                
+                # 每隔 save_interval 轮打印保存日志
+                if episode % save_interval == 0:
+                    logger.info(f"Checkpoint saved: {checkpoint_path}")
+                
+                # 保存到 wandb
+                if use_wandb:
+                    wandb.save(str(checkpoint_path))
             
             # 关闭进度条
             pbar.close()
