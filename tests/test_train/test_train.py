@@ -28,6 +28,7 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 from torch.distributions import Normal
+from tqdm import tqdm
 
 from parnassus_train.clients.arm_stream.client import StreamClient
 
@@ -333,7 +334,10 @@ def train_reinforce(
         with StreamClient(server_address) as client:
             logger.info("Successfully connected to environment server")
 
-            for episode in range(1, num_episodes + 1):
+            # 使用 tqdm 显示训练进度
+            pbar = tqdm(range(1, num_episodes + 1), desc="Training", unit="episode")
+            
+            for episode in pbar:
                 # 重置环境
                 obs = client.reset(seed=episode)
                 agent.reset_trajectory()
@@ -378,11 +382,19 @@ def train_reinforce(
                 # 记录统计信息
                 all_returns.append(metrics["episode_return"])
                 all_lengths.append(metrics["episode_length"])
+                
+                # 更新 tqdm 显示信息
+                avg_return = np.mean(all_returns[-min(log_interval, len(all_returns)):])
+                avg_length = np.mean(all_lengths[-min(log_interval, len(all_lengths)):])
+                pbar.set_postfix({
+                    'Return': f'{metrics["episode_return"]:.2f}',
+                    'AvgReturn': f'{avg_return:.2f}',
+                    'Length': metrics["episode_length"],
+                    'Loss': f'{metrics["loss"]:.4f}'
+                })
 
                 # 定期打印日志
                 if episode % log_interval == 0:
-                    avg_return = np.mean(all_returns[-log_interval:])
-                    avg_length = np.mean(all_lengths[-log_interval:])
                     logger.info(
                         f"Episode {episode:4d} | "
                         f"Return: {metrics['episode_return']:8.2f} | "
@@ -404,6 +416,9 @@ def train_reinforce(
                     }
                     torch.save(checkpoint, save_path)
                     logger.info(f"Checkpoint saved at episode {episode}")
+            
+            # 关闭进度条
+            pbar.close()
 
             # 训练完成，关闭环境
             client.close()
@@ -444,7 +459,7 @@ if __name__ == "__main__":
     train_reinforce(
         server_address="192.168.1.24:53001",
         num_episodes=1000,
-        max_steps=2500,
+        max_steps=500,
         learning_rate=1e-3,
         gamma=0.99,
         entropy_coef=0.01,
