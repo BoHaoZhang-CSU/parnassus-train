@@ -2,7 +2,7 @@ import logging
 
 import numpy as np
 
-from parnassus.protos.arm_stream import arm_stream_pb2 as pb2
+from parnassus_train.protos.arm_stream import arm_stream_pb2 as pb2
 
 logger = logging.getLogger(__name__)
 

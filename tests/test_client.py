@@ -24,7 +24,7 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     logger = logging.getLogger("test_stream_client_class")
 
-    with StreamClient("192.168.1.24:53001", logger=logger) as client:
+    with StreamClient("192.168.1.24:53001") as client:
         # connect() 会在 __enter__ 中被调用
         obs = client.reset(seed=42)
         logger.info("Reset observation: %s", obs)

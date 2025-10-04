@@ -3,7 +3,7 @@
 import grpc
 import warnings
 
-from parnassus.protos.arm_stream import arm_stream_pb2 as parnassus_dot_protos_dot_arm__stream_dot_arm__stream__pb2
+from parnassus_train.protos.arm_stream import arm_stream_pb2 as parnassus_dot_protos_dot_arm__stream_dot_arm__stream__pb2
 
 GRPC_GENERATED_VERSION = '1.75.1'
 GRPC_VERSION = grpc.__version__
