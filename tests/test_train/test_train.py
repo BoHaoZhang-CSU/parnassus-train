@@ -29,6 +29,7 @@ import torch.nn as nn
 import torch.optim as optim
 from torch.distributions import Normal
 from tqdm import tqdm
+import wandb
 
 from parnassus_train.clients.arm_stream.client import StreamClient
 
@@ -288,6 +289,9 @@ def train_reinforce(
     log_interval: int = 10,
     save_interval: int = 100,
     save_path: str = "checkpoints/reinforce_agent.pt",
+    use_wandb: bool = True,
+    wandb_project: str = "parnassus-reinforce",
+    wandb_name: str | None = None,
 ):
     """
     REINFORCE 训练主循环（使用 gRPC 远程环境）
@@ -302,6 +306,9 @@ def train_reinforce(
         log_interval: 日志打印间隔
         save_interval: 模型保存间隔
         save_path: 模型保存路径
+        use_wandb: 是否使用 Weights & Biases 进行实验跟踪
+        wandb_project: W&B 项目名称
+        wandb_name: W&B 运行名称（可选）
     """
     logger.info("=" * 60)
     logger.info("Starting REINFORCE Training with gRPC Environment")
@@ -311,6 +318,26 @@ def train_reinforce(
     logger.info("Starting REINFORCE Training with gRPC Environment")
     logger.info(f"Server address: {server_address}")
     logger.info("=" * 60)
+    
+    # 初始化 Weights & Biases
+    if use_wandb:
+        wandb.init(
+            project=wandb_project,
+            name=wandb_name,
+            config={
+                "algorithm": "REINFORCE",
+                "server_address": server_address,
+                "num_episodes": num_episodes,
+                "max_steps": max_steps,
+                "learning_rate": learning_rate,
+                "gamma": gamma,
+                "entropy_coef": entropy_coef,
+                "obs_dim": 4,
+                "action_dim": 1,
+                "hidden_dim": 64,
+            },
+        )
+        logger.info(f"Weights & Biases initialized: {wandb.run.name}")
 
     # 创建智能体
     agent = REINFORCEAgent(
@@ -322,6 +349,10 @@ def train_reinforce(
         entropy_coef=entropy_coef,
         use_baseline=True,
     )
+    
+    # 如果使用 wandb，记录模型架构
+    if use_wandb:
+        wandb.watch(agent.policy_net, log="all", log_freq=100)
 
     # 训练统计
     all_returns = []
@@ -392,6 +423,19 @@ def train_reinforce(
                     'Length': metrics["episode_length"],
                     'Loss': f'{metrics["loss"]:.4f}'
                 })
+                
+                # 记录到 Weights & Biases
+                if use_wandb:
+                    wandb.log({
+                        "episode": episode,
+                        "episode_return": metrics["episode_return"],
+                        "episode_length": metrics["episode_length"],
+                        "loss": metrics["loss"],
+                        "policy_loss": metrics["policy_loss"],
+                        "entropy_loss": metrics["entropy_loss"],
+                        "avg_return": avg_return,
+                        "avg_length": avg_length,
+                    })
 
                 # 定期打印日志
                 if episode % log_interval == 0:
@@ -416,6 +460,10 @@ def train_reinforce(
                     }
                     torch.save(checkpoint, save_path)
                     logger.info(f"Checkpoint saved at episode {episode}")
+                    
+                    # 保存到 wandb
+                    if use_wandb:
+                        wandb.save(save_path)
             
             # 关闭进度条
             pbar.close()
@@ -431,6 +479,10 @@ def train_reinforce(
         logger.error(f"Training error: {e}", exc_info=True)
 
     finally:
+        # 结束 wandb 运行
+        if use_wandb:
+            wandb.finish()
+            
         logger.info("=" * 60)
         logger.info("Training completed")
         logger.info(f"Total episodes: {len(all_returns)}")
@@ -455,6 +507,8 @@ if __name__ == "__main__":
         - learning_rate: 学习率（默认1e-3）
         - gamma: 折扣因子（默认0.99）
         - entropy_coef: 熵系数（默认0.01）
+        - use_wandb: 是否使用 Weights & Biases（默认True）
+        - wandb_project: W&B 项目名称（默认 parnassus-reinforce）
     """
     train_reinforce(
         server_address="192.168.1.24:53001",
@@ -466,4 +520,7 @@ if __name__ == "__main__":
         log_interval=10,
         save_interval=100,
         save_path="outputs/reinforce_agent.pt",
+        use_wandb=True,
+        wandb_project="parnassus-reinforce",
+        wandb_name=None,  # 自动生成运行名称
     )
