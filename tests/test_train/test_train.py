@@ -288,7 +288,7 @@ def train_reinforce(
     entropy_coef: float = 0.01,
     log_interval: int = 10,
     save_interval: int = 100,
-    save_path: str = "checkpoints/reinforce_agent.pt",
+    save_dir: str = "checkpoints",
     use_wandb: bool = True,
     wandb_project: str = "parnassus-reinforce",
     wandb_name: str | None = None,
@@ -304,8 +304,8 @@ def train_reinforce(
         gamma: 折扣因子
         entropy_coef: 熵正则化系数
         log_interval: 日志打印间隔
-        save_interval: 模型保存间隔
-        save_path: 模型保存路径
+        save_interval: 模型保存日志打印间隔（每轮都保存，但只每隔N轮打印日志）
+        save_dir: 模型检查点保存目录
         use_wandb: 是否使用 Weights & Biases 进行实验跟踪
         wandb_project: W&B 项目名称
         wandb_name: W&B 运行名称（可选）
@@ -361,138 +361,124 @@ def train_reinforce(
     # 连接 gRPC 环境服务
     logger.info(f"Connecting to environment server at {server_address}...")
 
-    try:
-        with StreamClient(server_address) as client:
-            logger.info("Successfully connected to environment server")
+    with StreamClient(server_address) as client:
+        logger.info("Successfully connected to environment server")
 
-            # 使用 tqdm 显示训练进度
-            pbar = tqdm(range(1, num_episodes + 1), desc="Training", unit="episode")
+        # 使用 tqdm 显示训练进度
+        pbar = tqdm(range(1, num_episodes + 1), desc="Training", unit="episode")
+        
+        for episode in pbar:
+            # 重置环境
+            obs = client.reset(seed=episode)
+            agent.reset_trajectory()
+
+            episode_return = 0.0
+
+            # 采样一个完整的episode
+            for step in range(max_steps):
+                # 选择动作
+                action = agent.select_action(obs)
+
+                # 环境交互（通过 gRPC）
+                step_reply = client.step(action)
+
+                # 解析返回结果
+                next_obs = step_reply["observation"]
+                reward = step_reply["reward"]
+                terminated = step_reply["terminated"]
+                truncated = step_reply["truncated"]
+
+                # 处理可能的 None 值
+                if reward is None:
+                    reward = 0.0
+                if terminated is None:
+                    terminated = False
+                if truncated is None:
+                    truncated = False
+
+                # 存储奖励
+                agent.store_reward(reward)
+                episode_return += reward
+
+                obs = next_obs
+
+                # 检查是否结束
+                if terminated or truncated:
+                    break
+
+            # Episode 结束，执行策略更新
+            metrics = agent.update()
+
+            # 记录统计信息
+            all_returns.append(metrics["episode_return"])
+            all_lengths.append(metrics["episode_length"])
             
-            for episode in pbar:
-                # 重置环境
-                obs = client.reset(seed=episode)
-                agent.reset_trajectory()
-
-                episode_return = 0.0
-
-                # 采样一个完整的episode
-                for step in range(max_steps):
-                    # 选择动作
-                    action = agent.select_action(obs)
-
-                    # 环境交互（通过 gRPC）
-                    step_reply = client.step(action)
-
-                    # 解析返回结果
-                    next_obs = step_reply["observation"]
-                    reward = step_reply["reward"]
-                    terminated = step_reply["terminated"]
-                    truncated = step_reply["truncated"]
-
-                    # 处理可能的 None 值
-                    if reward is None:
-                        reward = 0.0
-                    if terminated is None:
-                        terminated = False
-                    if truncated is None:
-                        truncated = False
-
-                    # 存储奖励
-                    agent.store_reward(reward)
-                    episode_return += reward
-
-                    obs = next_obs
-
-                    # 检查是否结束
-                    if terminated or truncated:
-                        break
-
-                # Episode 结束，执行策略更新
-                metrics = agent.update()
-
-                # 记录统计信息
-                all_returns.append(metrics["episode_return"])
-                all_lengths.append(metrics["episode_length"])
-                
-                # 更新 tqdm 显示信息
-                avg_return = np.mean(all_returns[-min(log_interval, len(all_returns)):])
-                avg_length = np.mean(all_lengths[-min(log_interval, len(all_lengths)):])
-                pbar.set_postfix({
-                    'Return': f'{metrics["episode_return"]:.2f}',
-                    'AvgReturn': f'{avg_return:.2f}',
-                    'Length': metrics["episode_length"],
-                    'Loss': f'{metrics["loss"]:.4f}'
-                })
-                
-                # 记录到 Weights & Biases
-                if use_wandb:
-                    wandb.log({
-                        "episode": episode,
-                        "episode_return": metrics["episode_return"],
-                        "episode_length": metrics["episode_length"],
-                        "loss": metrics["loss"],
-                        "policy_loss": metrics["policy_loss"],
-                        "entropy_loss": metrics["entropy_loss"],
-                        "avg_return": avg_return,
-                        "avg_length": avg_length,
-                    })
-
-                # 定期打印日志
-                if episode % log_interval == 0:
-                    logger.info(
-                        f"Episode {episode:4d} | "
-                        f"Return: {metrics['episode_return']:8.2f} | "
-                        f"Avg Return: {avg_return:8.2f} | "
-                        f"Length: {metrics['episode_length']:4d} | "
-                        f"Loss: {metrics['loss']:8.4f}"
-                    )
-
-                # 每一轮都保存模型检查点
-                save_dir = Path(save_path).parent
-                save_dir.mkdir(parents=True, exist_ok=True)
-                
-                # 生成带有 episode 编号的检查点文件名
-                checkpoint_filename = f"reinforce_episode_{episode:04d}.pt"
-                checkpoint_path = save_dir / checkpoint_filename
-
-                checkpoint = {
+            # 更新 tqdm 显示信息
+            avg_return = np.mean(all_returns[-min(log_interval, len(all_returns)):])
+            avg_length = np.mean(all_lengths[-min(log_interval, len(all_lengths)):])
+            pbar.set_postfix({
+                'Return': f'{metrics["episode_return"]:.2f}',
+                'AvgReturn': f'{avg_return:.2f}',
+                'Length': metrics["episode_length"],
+                'Loss': f'{metrics["loss"]:.4f}'
+            })
+            
+            # 记录到 Weights & Biases
+            if use_wandb:
+                wandb.log({
                     "episode": episode,
-                    "policy_net_state_dict": agent.policy_net.state_dict(),
-                    "optimizer_state_dict": agent.optimizer.state_dict(),
                     "episode_return": metrics["episode_return"],
+                    "episode_length": metrics["episode_length"],
+                    "loss": metrics["loss"],
+                    "policy_loss": metrics["policy_loss"],
+                    "entropy_loss": metrics["entropy_loss"],
                     "avg_return": avg_return,
                     "avg_length": avg_length,
-                    "all_returns": all_returns,
-                    "all_lengths": all_lengths,
-                }
-                torch.save(checkpoint, checkpoint_path)
-                
-                # 每隔 save_interval 轮打印保存日志
-                if episode % save_interval == 0:
-                    logger.info(f"Checkpoint saved: {checkpoint_path}")
-                
-                # 保存到 wandb
-                if use_wandb:
-                    wandb.save(str(checkpoint_path))
+                })
+
+            # 定期打印日志
+            if episode % log_interval == 0:
+                logger.info(
+                    f"Episode {episode:4d} | "
+                    f"Return: {metrics['episode_return']:8.2f} | "
+                    f"Avg Return: {avg_return:8.2f} | "
+                    f"Length: {metrics['episode_length']:4d} | "
+                    f"Loss: {metrics['loss']:8.4f}"
+                )
+
+            # 每一轮都保存模型检查点
+            checkpoint_dir = Path(save_dir)
+            checkpoint_dir.mkdir(parents=True, exist_ok=True)
             
-            # 关闭进度条
-            pbar.close()
+            # 生成带有 episode 编号的检查点文件名
+            checkpoint_filename = f"reinforce_episode_{episode:04d}.pt"
+            checkpoint_path = checkpoint_dir / checkpoint_filename
 
-            # 训练完成，关闭环境
-            client.close()
-            # 训练完成，关闭环境
-            client.close()
-
-    except KeyboardInterrupt:
-        logger.info("\nTraining interrupted by user")
-    except Exception as e:
-        logger.error(f"Training error: {e}", exc_info=True)
-
-    finally:
-        # 结束 wandb 运行
-        if use_wandb:
-            wandb.finish()
+            checkpoint = {
+                "episode": episode,
+                "policy_net_state_dict": agent.policy_net.state_dict(),
+                "optimizer_state_dict": agent.optimizer.state_dict(),
+                "episode_return": metrics["episode_return"],
+                "avg_return": avg_return,
+                "avg_length": avg_length,
+                "all_returns": all_returns,
+                "all_lengths": all_lengths,
+            }
+            torch.save(checkpoint, checkpoint_path)
             
+            # 每隔 save_interval 轮打印保存日志
+            if episode % save_interval == 0:
+                logger.info(f"Checkpoint saved: {checkpoint_path}")
+        
+        # 关闭进度条
+        pbar.close()
+
+        # 训练完成，关闭环境
+        client.close()
+        # 训练完成，关闭环境
+        client.close()
+
+
         logger.info("=" * 60)
         logger.info("Training completed")
         logger.info(f"Total episodes: {len(all_returns)}")
@@ -529,7 +515,7 @@ if __name__ == "__main__":
         entropy_coef=0.01,
         log_interval=10,
         save_interval=100,
-        save_path="outputs/reinforce_agent.pt",
+        save_dir="outputs",
         use_wandb=True,
         wandb_project="parnassus-reinforce",
         wandb_name=None,  # 自动生成运行名称
